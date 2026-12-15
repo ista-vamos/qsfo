@@ -60,7 +60,8 @@ class AstTransformer(Transformer):
     def signal(self, items):
         assert len(items) == 2
         assert isinstance(items[0], str), items
-        assert isinstance(items[1], TimeTerm), items
+        # the argument can be also a constant time point, e.g., `f(5)`
+        assert isinstance(items[1], (TimeTerm, Constant)), items
         return Signal(items[0], items[1])
 
     def valsub(self, items):
@@ -111,7 +112,11 @@ class AstTransformer(Transformer):
         return Not(LessThan(items[0], items[1]))
 
     def bound(self, items):
-        return (int(items[0]), int(items[1]))
+        assert len(items) == 2, items
+        assert all(isinstance(x, (int, float)) for x in items), items
+        if items[0] > items[1]:
+            raise ValueError(f"Empty quantifier bound: [{items[0]}, {items[1]}]")
+        return (items[0], items[1])
 
     def quantifier(self, items):
         assert 1 <= len(items) <= 2, items

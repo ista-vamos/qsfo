@@ -667,11 +667,27 @@ class OnlineMonitor:
             segments = (elem[sig] for elem in self._signal)
             res = []
             for seg in segments:
-                seg = seg.substitute({seg.timevar(): time_term.expr()})
-                poly = seg.poly().intersection(P_seg).reduce()
+                S = {seg.timevar(): time_term.expr()}
+                # The substitution alone can make the polyhedron empty, e.g., for
+                # a constant time point (`f(5)`) outside of this segment.
+                # Then the constraints may also become trivially True/False.
+                constraints = _filter_trivial_constraints(
+                    seg.poly().substitute_constraints(S)
+                )
+                if constraints is None:
+                    continue
+                if constraints:
+                    poly = P_seg.intersection(Polyhedron(constraints))
+                else:
+                    # copy, as `reduce()` works in-place
+                    poly = Polyhedron(list(P_seg.constraints()), set(P_seg.vars()))
+                poly = poly.reduce()
                 if poly.is_empty():
                     continue
-                res.append(RobustnessPolyhedron(seg.robustness(), poly))
+                rob = seg.robustness()
+                if hasattr(rob, "subs"):
+                    rob = rob.subs(list(S.items()))
+                res.append(RobustnessPolyhedron(rob, poly))
             return RobustnessPolyhedraList(res)
 
         raise NotImplementedError(f"Translation of term not implemented: {formula}")
