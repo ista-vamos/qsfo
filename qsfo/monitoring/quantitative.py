@@ -370,6 +370,14 @@ class OnlineMonitor:
     def update_signal(self, segment) -> None:
         # transform the signal into a robustness polyhedron
         segment = {sig: segment_to_rph(sig, seg) for sig, seg in segment.items()}
+        # Segments must come in time order without overlaps, otherwise
+        # trimming the history (see `update`) could drop segments still needed.
+        if self._signal:
+            prev = next(iter(self._signal[-1].values())).bounds()
+            cur = next(iter(segment.values())).bounds()
+            assert cur.start >= prev.end, (
+                f"Segment {cur} does not follow the previous segment {prev}"
+            )
         self._signal.append(segment)
 
     def _trim_signal_history(self, limit) -> None:
