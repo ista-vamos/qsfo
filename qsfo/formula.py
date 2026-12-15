@@ -1,5 +1,5 @@
 from sympy import Rational, Abs
-from qsfo.polyhedron import Var
+from qsfo.polyhedron import Var, frac
 
 # from ppl import Variable as PPLVariable
 
@@ -202,7 +202,11 @@ class Constant(Term):
         return self._value
 
     def expr(self):
-        return Rational(self._value)
+        # use `frac` as the polyhedra do, so that float constants
+        # get the same (decimal) value everywhere
+        if isinstance(self._value, int):
+            return Rational(self._value)
+        return Rational(frac(self._value))
 
     def __str__(self):
         return str(self.value())
