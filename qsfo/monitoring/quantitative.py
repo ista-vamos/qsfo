@@ -1,4 +1,5 @@
 import time
+import warnings
 
 from qsfo.formula import *
 from qsfo.monitoring.trace import TraceSegment
@@ -15,7 +16,7 @@ from qsfo.polyhedron import (
 )
 
 # import And as AND, to avoid conflict with qsfo.formula.And
-from sympy import And as AND, Eq
+from sympy import And as AND, Eq, Poly, Rational, expand
 from sympy.logic.boolalg import BooleanFalse, BooleanTrue
 
 # from qsfo.dbg import trace_calls, add_to_trace
@@ -212,13 +213,112 @@ def robustness_poly_op(op, lhs, rhs):
     return expr
 
 
+def _signal_lookback(time_term: Term, timevar: str, bounds: dict):
+    """How far into the past (relative to `timevar`) can `time_term` point?
+
+    `bounds` maps names of quantified time variables in scope to their
+    `(low, high)` bounds (or None if unbounded).
+
+    Returns `max(timevar - time_term)` over all values of the quantified
+    variables, or None if that is unbounded or not a constant, i.e., if the
+    term is not of the form `timevar + <linear expr over bounded variables>`.
+    """
+
+    try:
+        expr = expand(time_term.expr())
+    except NotImplementedError:
+        return None
+
+    t = None
+    others = []
+    for s in expr.free_symbols:
+        if s.name == timevar:
+            t = s
+        else:
+            others.append(s)
+
+    syms = ([t] if t is not None else []) + others
+    if syms and not (expr.is_polynomial(*syms) and Poly(expr, *syms).total_degree() <= 1):
+        return None
+
+    # The term must move together with the current time, otherwise it refers
+    # to an absolute (or scaled) time point and old history may be needed forever.
+    if t is None or expr.coeff(t) != 1:
+        return None
+
+    rest = expand(expr - t)
+    lookback = -rest.subs({s: 0 for s in others})
+    for s in others:
+        b = bounds.get(s.name)
+        if b is None:
+            # a free variable other than `timevar`, or an unbounded quantifier
+            return None
+        a = rest.coeff(s)
+        # use `frac` as the polyhedra do, to get the same values for float bounds
+        lo, hi = Rational(frac(b[0])), Rational(frac(b[1]))
+        lookback += max(-a * lo, -a * hi)
+    return lookback
+
+
+def required_horizon(formula: Formula, timevar: str = "t"):
+    """Derive the smallest horizon for which trimming the signal history is sound.
+
+    The horizon is the maximal distance into the past (relative to the current
+    time `timevar`) at which any signal in the formula is evaluated.
+    Returns None if no finite horizon exists (e.g., a signal is evaluated at an
+    absolute time point or with an unbounded quantified offset).
+    """
+
+    class _Unbounded(Exception):
+        pass
+
+    lookback = 0
+
+    def visit(f: Formula, bounds: dict) -> None:
+        nonlocal lookback
+        if isinstance(f, Exists):
+            q = f.quantifier()
+            if isinstance(q.var(), TimeVar):
+                bounds = {**bounds, q.var().name(): q.bounds()}
+        elif isinstance(f, Signal):
+            L = _signal_lookback(f.arg(), timevar, bounds)
+            if L is None:
+                raise _Unbounded()
+            lookback = max(lookback, L)
+
+        for c in f.children():
+            visit(c, bounds)
+
+    try:
+        visit(formula, {})
+    except _Unbounded:
+        return None
+    return lookback
+
+
 class OnlineMonitor:
     def __init__(self, formula: Formula, horizon: float | int | None = None):
+        """
+        :param: horizon - how far into the past the signal history is kept.
+                          If None, the smallest sound horizon is derived from
+                          the formula (see `required_horizon`); if no finite
+                          horizon exists, the whole history is kept.
+        """
         self._formula: Formula = formula
         # the signal history up to the horizon (P_f)
         self._signal: list[dict[str, RobustnessTraceSegment]] = []
         # at this moment, we hardcode that our free time variable is 't'
         self.timevar = Var("t")
+
+        needed = required_horizon(formula, str(self.timevar))
+        if horizon is None:
+            horizon = needed
+        elif needed is None or horizon < needed:
+            warnings.warn(
+                f"Horizon {horizon} is smaller than the horizon required by the formula "
+                f"({'unbounded' if needed is None else float(needed)}), the results may be wrong.",
+                stacklevel=2,
+            )
         self._horizon = horizon
 
         # gather constraints from the formula and other known constraints that are valid universally

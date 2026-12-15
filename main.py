@@ -96,6 +96,13 @@ if __name__ == "__main__":
         print("Free variables: ", set(map(str, formula.free_variables())) or "∅")
         print("Bound variables: ", set(map(str, formula.bound_variables())) or "∅")
         print("Signals: ", set(map(lambda s: str(s.name()), formula.signals())))
+        if args.horizon is None:
+            from qsfo.monitoring.quantitative import required_horizon
+
+            h = required_horizon(formula)
+            print("Horizon (derived): ", "unbounded" if h is None else float(h))
+        else:
+            print("Horizon: ", args.horizon)
 
     trace_file = args.input
     if trace_file.endswith(".csv"):
